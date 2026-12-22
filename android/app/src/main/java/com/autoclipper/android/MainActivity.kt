@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
         startEngineService()
         observeEngineState()
+        AppUpdater.checkForUpdate(this, lifecycleScope, silent = true)
 
         onBackPressedDispatcher.addCallback(
             this,

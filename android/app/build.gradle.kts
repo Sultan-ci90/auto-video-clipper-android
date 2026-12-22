@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
+val appVersionName = (project.findProperty("appVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "0.1.0"
+val persistentKeystoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?.takeIf { it.isFile }
+
 android {
     namespace = "com.autoclipper.android"
     compileSdk = 36
@@ -11,17 +18,36 @@ android {
         applicationId = "com.autoclipper.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+        buildConfigField(
+            "String",
+            "UPDATE_MANIFEST_URL",
+            "\"https://github.com/Sultan-ci90/auto-video-clipper-android/releases/latest/download/version.json\"",
+        )
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    if (persistentKeystoreFile != null) {
+        signingConfigs {
+            create("persistent") {
+                storeFile = persistentKeystoreFile
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            if (persistentKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         release {
             isMinifyEnabled = false

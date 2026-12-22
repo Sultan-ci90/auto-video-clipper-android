@@ -3,4 +3,7 @@
     <files-path
         name="clipper_data"
         path="data/" />
+    <cache-path
+        name="apk_updates"
+        path="updates/" />
 </paths>

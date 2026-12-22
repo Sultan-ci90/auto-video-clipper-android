@@ -114,8 +114,27 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Prepare persistent signing keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/clipper-signing.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/clipper-signing.jks" >> "$GITHUB_ENV"
+            echo "Using persistent signing keystore from GitHub Secrets."
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set; falling back to debug signing."
+          fi
+
       - name: Build Android Debug APK (arm64-v8a)
-        run: gradle -p android assembleDebug --no-daemon --stacktrace
+        env:
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          gradle -p android assembleDebug --no-daemon --stacktrace \
+            -PappVersionCode="${{ github.run_number }}" \
+            -PappVersionName="0.1.${{ github.run_number }}"
 
       - name: Verify APK contents & FFmpeg libass/libx264 support
         run: |
@@ -166,17 +185,28 @@ jobs:
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk auto-video-clipper-arm64.apk
           SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="Build otomatis dari commit \`${SHORT_SHA}\` (Android 8.0+ / API 26+, \`arm64-v8a\`)."
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="0.1.${VERSION_CODE}"
+          NOTES="Build otomatis v${VERSION_NAME} dari commit \`${SHORT_SHA}\` (Android 8.0+ / API 26+, \`arm64-v8a\`)."
+          cat > version.json <<EOF
+          {
+            "versionCode": ${VERSION_CODE},
+            "versionName": "${VERSION_NAME}",
+            "apkUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/auto-video-clipper-arm64.apk",
+            "notes": "Update otomatis v${VERSION_NAME} (commit ${SHORT_SHA})."
+          }
+          EOF
+          cat version.json
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest auto-video-clipper-arm64.apk --clobber
+            gh release upload latest auto-video-clipper-arm64.apk version.json --clobber
             gh release edit latest \
-              --title "Auto Video Clipper Android (Latest)" \
+              --title "Auto Video Clipper Android v${VERSION_NAME}" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA" \
               --latest
           else
-            gh release create latest auto-video-clipper-arm64.apk \
-              --title "Auto Video Clipper Android (Latest)" \
+            gh release create latest auto-video-clipper-arm64.apk version.json \
+              --title "Auto Video Clipper Android v${VERSION_NAME}" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA" \
               --latest

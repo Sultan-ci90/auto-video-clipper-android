@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  checkAppUpdate,
   isAndroidApp,
   pickCookiesFile,
   saveClipToGallery,
@@ -50,6 +51,9 @@ describe('androidBridge', () => {
 
     const upd = await updateYtDlp();
     expect(upd.ok).toBe(false);
+
+    const appUpd = await checkAppUpdate();
+    expect(appUpd.ok).toBe(false);
   });
 
   it('resolves async bridge calls via window.__androidBridgeResolve', async () => {
@@ -91,6 +95,18 @@ describe('androidBridge', () => {
           );
         });
       },
+      checkAppUpdate: (reqId) => {
+        queueMicrotask(() => {
+          window.__androidBridgeResolve?.(
+            reqId,
+            JSON.stringify({
+              ok: true,
+              hasUpdate: false,
+              message: 'Aplikasi sudah versi terbaru.',
+            }),
+          );
+        });
+      },
     };
 
     expect(isAndroidApp()).toBe(true);
@@ -110,6 +126,11 @@ describe('androidBridge', () => {
     expect(await updateYtDlp()).toEqual({
       ok: true,
       status: 'ALREADY_UP_TO_DATE',
+    });
+    expect(await checkAppUpdate()).toEqual({
+      ok: true,
+      hasUpdate: false,
+      message: 'Aplikasi sudah versi terbaru.',
     });
   });
 });

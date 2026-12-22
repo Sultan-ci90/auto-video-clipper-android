@@ -87,6 +87,21 @@ class AndroidJsBridge(
     }
 
     @JavascriptInterface
+    fun checkAppUpdate(reqId: String) {
+        AppUpdater.checkForUpdate(activity, scope, silent = false) { ok, hasUpdate, message ->
+            val payload = JSONObject()
+                .put("ok", ok)
+                .put("hasUpdate", hasUpdate)
+            if (ok) {
+                payload.put("message", message)
+            } else {
+                payload.put("error", message)
+            }
+            resolveJs(reqId, payload)
+        }
+    }
+
+    @JavascriptInterface
     fun openExternalUrl(url: String) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
         activity.runOnUiThread {

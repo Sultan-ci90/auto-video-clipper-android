@@ -18,12 +18,20 @@ export interface BridgeYtDlpUpdateResult {
   error?: string;
 }
 
+export interface BridgeAppUpdateResult {
+  ok: boolean;
+  hasUpdate?: boolean;
+  message?: string;
+  error?: string;
+}
+
 interface NativeAndroidBridge {
   isAndroid?: () => boolean;
   saveClipToGallery?: (reqId: string, clipId: string, filename: string) => void;
   shareClip?: (reqId: string, clipId: string, caption: string) => void;
   pickCookiesFile?: (reqId: string) => void;
   updateYtDlp?: (reqId: string) => void;
+  checkAppUpdate?: (reqId: string) => void;
   openExternalUrl?: (url: string) => void;
 }
 
@@ -152,6 +160,18 @@ export function updateYtDlp(): Promise<BridgeYtDlpUpdateResult> {
       bridge.updateYtDlp(reqId);
     },
     180_000,
+  );
+}
+
+export function checkAppUpdate(): Promise<BridgeAppUpdateResult> {
+  return invokeAsync<BridgeAppUpdateResult>(
+    (bridge, reqId) => {
+      if (typeof bridge.checkAppUpdate !== 'function') {
+        throw new Error('checkAppUpdate tidak tersedia pada bridge Android.');
+      }
+      bridge.checkAppUpdate(reqId);
+    },
+    60_000,
   );
 }
 

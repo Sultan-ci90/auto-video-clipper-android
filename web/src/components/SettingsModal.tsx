@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cookie,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -17,7 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { TikTokLoginButton, TikTokLogo } from './TikTokIcon';
-import { pickCookiesFile, updateYtDlp } from '../lib/androidBridge';
+import { checkAppUpdate, pickCookiesFile, updateYtDlp } from '../lib/androidBridge';
 import type {
   CookieMode,
   DoctorResponse,
@@ -78,6 +79,7 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [uploadingCookies, setUploadingCookies] = useState(false);
   const [updatingYtDlp, setUpdatingYtDlp] = useState(false);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
   const [pickingCookies, setPickingCookies] = useState(false);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
 
@@ -177,6 +179,24 @@ export function SettingsModal({
     }
   }
 
+  async function handleCheckAppUpdateClick() {
+    if (checkingAppUpdate) return;
+    setCheckingAppUpdate(true);
+    try {
+      const res = await checkAppUpdate();
+      if (res.ok) {
+        onNotify?.(
+          res.hasUpdate ? 'info' : 'success',
+          res.message || (res.hasUpdate ? 'Update baru tersedia.' : 'Aplikasi sudah versi terbaru.'),
+        );
+      } else {
+        onNotify?.('error', res.error || 'Gagal memeriksa pembaruan aplikasi.');
+      }
+    } finally {
+      setCheckingAppUpdate(false);
+    }
+  }
+
   async function handlePickAndroidCookies() {
     if (pickingCookies) return;
     setPickingCookies(true);
@@ -264,19 +284,35 @@ export function SettingsModal({
 
               <div className="flex flex-wrap items-center gap-2">
                 {isAndroid && (
-                  <button
-                    type="button"
-                    disabled={updatingYtDlp}
-                    onClick={handleUpdateYtDlpClick}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
-                  >
-                    {updatingYtDlp ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    Update yt-dlp
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={checkingAppUpdate}
+                      onClick={handleCheckAppUpdateClick}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+                    >
+                      {checkingAppUpdate ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      Cek Update App
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={updatingYtDlp}
+                      onClick={handleUpdateYtDlpClick}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      {updatingYtDlp ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      Update yt-dlp
+                    </button>
+                  </>
                 )}
 
                 <button
