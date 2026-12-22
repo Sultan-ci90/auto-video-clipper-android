@@ -63,7 +63,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-android-
 
+      - name: Install host ONNX Runtime for Rust unit tests
+        run: |
+          mkdir -p /tmp/ort
+          curl -L --fail --retry 3 \
+            -o /tmp/ort/onnxruntime.tgz \
+            "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-x64-1.22.0.tgz"
+          tar -xzf /tmp/ort/onnxruntime.tgz -C /tmp/ort
+          test -f /tmp/ort/onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so
+          ls -lh /tmp/ort/onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so
+
       - name: Run Rust workspace unit tests (Linux host)
+        env:
+          CLIPPER_ORT_DLL: /tmp/ort/onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so
         run: cargo test --workspace --no-fail-fast
 
       - name: Set up JDK 17
@@ -77,7 +89,7 @@ jobs:
 
       - name: Install Android SDK 35 & NDK
         run: |
-          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" >/dev/null
+          (yes 2>/dev/null || true) | sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
