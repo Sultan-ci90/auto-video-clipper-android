@@ -90,7 +90,9 @@ object AssetExtractor {
             webDistDir = webDistDir,
             ffmpegBin = File(nativeLibDir, "libffmpeg.so"),
             ffprobeBin = File(nativeLibDir, "libffprobe.so"),
-            ffmpegLdLibPath = ffmpegUsrLib.absolutePath,
+            ffmpegLdLibPath = listOf(nativeLibDir.absolutePath, ffmpegUsrLib.absolutePath)
+                .filter { it.isNotBlank() }
+                .joinToString(File.pathSeparator),
             fontconfigPath = if (ffmpegFonts.isDirectory) ffmpegFonts.absolutePath else "",
             sslCertFile = sslCertFile,
             ortLibPath = File(nativeLibDir, "libonnxruntime.so").absolutePath,
