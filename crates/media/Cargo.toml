@@ -1,0 +1,16 @@
+[package]
+name = "clipper-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clipper-core = { path = "../core" }
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

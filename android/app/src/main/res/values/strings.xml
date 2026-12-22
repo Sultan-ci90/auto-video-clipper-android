@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Auto Video Clipper</string>
+    <string name="notif_channel_name">Auto Video Clipper Engine</string>
+    <string name="notif_channel_desc">Menjaga engine pemrosesan video tetap aktif di latar belakang.</string>
+    <string name="notif_title">Auto Video Clipper Aktif</string>
+    <string name="notif_text_starting">Menyiapkan engine lokal...</string>
+    <string name="notif_text_ready">Server lokal berjalan di perangkat</string>
+    <string name="notif_action_stop">Hentikan</string>
+</resources>

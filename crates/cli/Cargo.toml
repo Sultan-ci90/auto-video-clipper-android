@@ -1,0 +1,23 @@
+[package]
+name = "clipper-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "clipper"
+path = "src/main.rs"
+
+[dependencies]
+clipper-core = { path = "../core" }
+clipper-db = { path = "../db" }
+clipper-api = { path = "../api" }
+tokio = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+dotenvy = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

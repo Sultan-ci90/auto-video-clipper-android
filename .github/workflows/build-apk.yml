@@ -1,0 +1,142 @@
+name: Build Android APK (ARM64)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-arm64-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host media tools for Rust unit tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg unzip
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Test and build React mobile UI
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Stage APK assets (web/dist, YuNet model, bundled font)
+        run: |
+          mkdir -p android/app/src/main/assets/web android/app/src/main/assets/models android/app/src/main/assets/fonts
+          cp -r web/dist android/app/src/main/assets/web/dist
+          cp assets/fonts/PlusJakartaSans-ExtraBold.ttf android/app/src/main/assets/fonts/
+          if [ -f models/face_detection_yunet_2023mar.onnx ]; then
+            cp models/face_detection_yunet_2023mar.onnx android/app/src/main/assets/models/
+          else
+            curl -L --fail --retry 3 \
+              -o android/app/src/main/assets/models/face_detection_yunet_2023mar.onnx \
+              "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+          fi
+
+      - name: Set up Rust toolchain + Android ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-android-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-android-
+
+      - name: Run Rust workspace unit tests (Linux host)
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 35 & NDK
+        run: |
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Cross-compile libclipper_android.so (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+        run: |
+          mkdir -p android/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release -p clipper-android-bridge
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Android Debug APK (arm64-v8a)
+        run: gradle -p android assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK contents & FFmpeg libass/libx264 support
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          ls -lh "$APK"
+          CONTENTS="$(unzip -l "$APK")"
+          for entry in \
+            "lib/arm64-v8a/libclipper_android.so" \
+            "lib/arm64-v8a/libonnxruntime.so" \
+            "lib/arm64-v8a/libffmpeg.so" \
+            "lib/arm64-v8a/libffprobe.so" \
+            "lib/arm64-v8a/libffmpeg.zip.so" \
+            "lib/arm64-v8a/libpython.so" \
+            "assets/web/dist/index.html" \
+            "assets/models/face_detection_yunet_2023mar.onnx" \
+            "assets/fonts/PlusJakartaSans-ExtraBold.ttf"; do
+            echo "$CONTENTS" | grep -q "$entry" || { echo "MISSING in APK: $entry"; exit 1; }
+            echo "OK: $entry"
+          done
+
+          mkdir -p /tmp/apk_check
+          unzip -q -o "$APK" "lib/arm64-v8a/libffmpeg.zip.so" -d /tmp/apk_check
+          FFZIP_LIST="$(unzip -l /tmp/apk_check/lib/arm64-v8a/libffmpeg.zip.so)"
+          echo "=== FFmpeg bundle check ==="
+          echo "$FFZIP_LIST" | grep -iE 'libass|libx264|libfreetype|libfribidi|libharfbuzz|fontconfig' || echo "WARNING: Check FFmpeg codec libs above"
+          {
+            echo "## Auto Video Clipper APK Built"
+            echo ""
+            echo "- APK: \`$APK\` ($(du -h "$APK" | cut -f1))"
+            echo "- FFmpeg libs matching ass/x264/freetype/harfbuzz:"
+            echo '```'
+            echo "$FFZIP_LIST" | grep -iE 'libass|libx264|libfreetype|libfribidi|libharfbuzz|fontconfig' || echo "(none matched)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-video-clipper-arm64-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
