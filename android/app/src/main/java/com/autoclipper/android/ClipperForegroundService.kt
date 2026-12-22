@@ -119,11 +119,33 @@ class ClipperForegroundService : Service() {
             engineStateFlow.value = EngineState.Ready(baseUrl, port)
             updateNotification(getString(R.string.notif_text_ready))
             Log.i(TAG, "Auto Video Clipper local engine ready at $baseUrl")
+            scope.launch { autoUpdateYtDlpIfStale() }
         } catch (e: Exception) {
             Log.e(TAG, "Engine startup failed", e)
             val msg = e.message ?: "Gagal memulai engine lokal."
             engineStateFlow.value = EngineState.Error(msg)
             updateNotification("Error: $msg")
+        }
+    }
+
+    private fun autoUpdateYtDlpIfStale() {
+        try {
+            val prefs = getSharedPreferences("autoclipper_runtime", MODE_PRIVATE)
+            val key = "ytdlp_last_auto_update_ms"
+            val now = System.currentTimeMillis()
+            val last = prefs.getLong(key, 0L)
+            val dayMs = 24L * 60L * 60L * 1000L
+            if (now - last < dayMs) return
+
+            Log.i(TAG, "Auto-updating yt-dlp in background (STABLE channel)...")
+            val status = YoutubeDL.getInstance().updateYoutubeDL(
+                applicationContext,
+                YoutubeDL.UpdateChannel.STABLE,
+            )
+            prefs.edit().putLong(key, now).apply()
+            Log.i(TAG, "Auto-update yt-dlp selesai: $status")
+        } catch (e: Exception) {
+            Log.w(TAG, "Auto-update yt-dlp gagal: ${e.message}")
         }
     }
 

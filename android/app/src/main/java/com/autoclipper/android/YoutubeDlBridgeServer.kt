@@ -135,11 +135,6 @@ class YoutubeDlBridgeServer(
             argsList.add(argsArray.getString(i))
         }
 
-        // Build a YoutubeDLRequest preserving all arguments passed by Rust.
-        val request = YoutubeDLRequest(emptyList())
-        if (ffmpegBinPath.isNotBlank() && File(ffmpegBinPath).isFile) {
-            request.addOption("--ffmpeg-location", ffmpegBinPath)
-        }
         val sepIdx = argsList.indexOf("--")
         val optionArgs = if (sepIdx >= 0) argsList.subList(0, sepIdx) else argsList
         val positionalArgs = if (sepIdx >= 0 && sepIdx + 1 < argsList.size) {
@@ -148,10 +143,76 @@ class YoutubeDlBridgeServer(
             emptyList()
         }
 
+        val isYouTube = positionalArgs.any { arg ->
+            val lower = arg.lowercase()
+            lower.contains("youtube.com") || lower.contains("youtu.be")
+        }
+
+        var resp = runYoutubeDlRequest(
+            buildRequest(
+                optionArgs = optionArgs,
+                positionalArgs = positionalArgs,
+                overrideExtractorArgs = null,
+                disableCache = false,
+            ),
+        )
+
+        if (isYouTube && resp.optInt("exit_code", 1) != 0) {
+            val combinedErr = "${resp.optString("stderr")} ${resp.optString("stdout")}"
+            if (combinedErr.contains("403", ignoreCase = true)) {
+                Log.w(TAG, "YouTube HTTP 403 detected; retrying with fallback player_client and --no-cache-dir")
+                resp = runYoutubeDlRequest(
+                    buildRequest(
+                        optionArgs = optionArgs,
+                        positionalArgs = positionalArgs,
+                        overrideExtractorArgs = "youtube:player_client=android_vr,tv,web",
+                        disableCache = true,
+                    ),
+                )
+            }
+        }
+        writeJson(socket, 200, resp)
+    }
+
+    private fun buildRequest(
+        optionArgs: List<String>,
+        positionalArgs: List<String>,
+        overrideExtractorArgs: String?,
+        disableCache: Boolean,
+    ): YoutubeDLRequest {
+        val request = YoutubeDLRequest(emptyList())
+        if (ffmpegBinPath.isNotBlank() && File(ffmpegBinPath).isFile) {
+            request.addOption("--ffmpeg-location", ffmpegBinPath)
+        }
+
+        val hasJsRuntime = optionArgs.any { it == "--js-runtimes" || it.startsWith("--js-runtimes=") }
+        val qjsBin = File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
+        if (!hasJsRuntime && qjsBin.isFile) {
+            request.addOption("--js-runtimes", "quickjs:${qjsBin.absolutePath}")
+            val hasRemoteComponents = optionArgs.any {
+                it == "--remote-components" || it.startsWith("--remote-components=")
+            }
+            if (!hasRemoteComponents) {
+                request.addOption("--remote-components", "ejs:github")
+            }
+        }
+
+        if (disableCache) {
+            request.addOption("--no-cache-dir")
+        }
+
         var i = 0
         while (i < optionArgs.size) {
             val opt = optionArgs[i]
             val next = optionArgs.getOrNull(i + 1)
+            if (overrideExtractorArgs != null && opt == "--extractor-args") {
+                i += if (next != null && !next.startsWith("-")) 2 else 1
+                continue
+            }
+            if (overrideExtractorArgs != null && opt.startsWith("--extractor-args=")) {
+                i += 1
+                continue
+            }
             if (opt.startsWith("-") && next != null && !next.startsWith("-")) {
                 request.addOption(opt, next)
                 i += 2
@@ -160,11 +221,19 @@ class YoutubeDlBridgeServer(
                 i += 1
             }
         }
+
+        if (overrideExtractorArgs != null) {
+            request.addOption("--extractor-args", overrideExtractorArgs)
+        }
+
         for (pos in positionalArgs) {
             request.addCommands(listOf(pos))
         }
+        return request
+    }
 
-        val resp = try {
+    private fun runYoutubeDlRequest(request: YoutubeDLRequest): JSONObject {
+        return try {
             val result = YoutubeDL.getInstance().execute(request)
             JSONObject()
                 .put("exit_code", result.exitCode)
@@ -176,7 +245,6 @@ class YoutubeDlBridgeServer(
                 .put("stdout", "")
                 .put("stderr", e.message ?: "yt-dlp execution failed")
         }
-        writeJson(socket, 200, resp)
     }
 
     private fun handleUpdate(socket: Socket) {

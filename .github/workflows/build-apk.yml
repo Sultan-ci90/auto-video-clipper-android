@@ -149,6 +149,7 @@ jobs:
             "lib/arm64-v8a/libffprobe.so" \
             "lib/arm64-v8a/libffmpeg.zip.so" \
             "lib/arm64-v8a/libpython.so" \
+            "lib/arm64-v8a/libqjs.so" \
             "assets/web/dist/index.html" \
             "assets/models/face_detection_yunet_2023mar.onnx" \
             "assets/fonts/PlusJakartaSans-ExtraBold.ttf"; do
