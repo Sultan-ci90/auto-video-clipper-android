@@ -10,6 +10,8 @@ jobs:
   build-arm64-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -156,3 +158,26 @@ jobs:
           name: auto-video-clipper-arm64-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Publish APK to GitHub Releases (latest)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk auto-video-clipper-arm64.apk
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Build otomatis dari commit \`${SHORT_SHA}\` (Android 8.0+ / API 26+, \`arm64-v8a\`)."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest auto-video-clipper-arm64.apk --clobber
+            gh release edit latest \
+              --title "Auto Video Clipper Android (Latest)" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest
+          else
+            gh release create latest auto-video-clipper-arm64.apk \
+              --title "Auto Video Clipper Android (Latest)" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest
+          fi

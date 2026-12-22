@@ -2,6 +2,11 @@
 
 Porting **Auto Video Clipper Studio** (`D:\auto-video-clipper`) menjadi aplikasi **Android `.apk` yang berjalan 100% lokal di HP** tanpa perlu deploy server eksternal.
 
+## Download APK (Langsung Install di HP)
+- **Download langsung**: [auto-video-clipper-arm64.apk](https://github.com/Sultan-ci90/auto-video-clipper-android/releases/latest/download/auto-video-clipper-arm64.apk)
+- **Halaman rilis**: [Releases terbaru](https://github.com/Sultan-ci90/auto-video-clipper-android/releases/latest)
+- **Kebutuhan perangkat**: Android 8.0+ (API 26+), arsitektur `arm64-v8a`. (Aktifkan *Install unknown apps* jika diminta saat instalasi.)
+
 ## Arsitektur
 - **Native Android Shell (`android/`)**: Kotlin + Gradle (`arm64-v8a`, Android 8.0+ / API 26+) dengan `ClipperForegroundService`, `MediaStore` Save ke Galeri, `FileProvider` Share Sheet, dan SAF picker untuk `cookies.txt`.
 - **Embedded Rust Engine (`crates/android-bridge`)**: Axum REST + SSE + HTTP `206` Range server + SQLite WAL + Tokio single-concurrency worker yang dikompilasi ke `libclipper_android.so`.
