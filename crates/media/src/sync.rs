@@ -16,16 +16,56 @@ const SEARCH_HALF_WINDOW_SEC: f64 = 15.0;
 const MIN_ENVELOPE_FRAMES: usize = 4;
 const VARIANCE_EPSILON: f64 = 1e-12;
 
-fn decode_f32le_pcm(stdout: &[u8]) -> Vec<f32> {
-    let mut samples = Vec::with_capacity(stdout.len() / 4);
-    for chunk in stdout.chunks_exact(4) {
-        let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        samples.push(if val.is_finite() { val } else { 0.0 });
+fn decode_wav_s16le_pcm(stdout: &[u8]) -> Result<Vec<f32>> {
+    if stdout.len() < 12 || &stdout[0..4] != b"RIFF" || &stdout[8..12] != b"WAVE" {
+        return Err(MediaError::Parse(
+            "invalid WAV header from ffmpeg pcm_s16le pipe".into(),
+        ));
     }
-    samples
+
+    let mut offset = 12usize;
+    while offset + 8 <= stdout.len() {
+        let chunk_id = &stdout[offset..offset + 4];
+        let chunk_size = u32::from_le_bytes([
+            stdout[offset + 4],
+            stdout[offset + 5],
+            stdout[offset + 6],
+            stdout[offset + 7],
+        ]);
+        offset += 8;
+
+        if chunk_id == b"data" {
+            let remaining = stdout.len().saturating_sub(offset);
+            let data_len = if chunk_size == u32::MAX {
+                remaining
+            } else {
+                (chunk_size as usize).min(remaining)
+            };
+            let payload = &stdout[offset..offset + data_len];
+            let mut samples = Vec::with_capacity(payload.len() / 2);
+            for chunk in payload.chunks_exact(2) {
+                let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+                samples.push((s as f32) / 32768.0_f32);
+            }
+            return Ok(samples);
+        }
+
+        if chunk_size == u32::MAX {
+            break;
+        }
+        let step = (chunk_size as usize).saturating_add((chunk_size as usize) & 1);
+        offset = match offset.checked_add(step) {
+            Some(next) if next <= stdout.len() => next,
+            _ => break,
+        };
+    }
+
+    Err(MediaError::Parse(
+        "WAV data chunk not found in ffmpeg output".into(),
+    ))
 }
 
-/// Extracts mono 16 kHz `f32` PCM samples from any audio/video file via FFmpeg `f32le` pipe.
+/// Extracts mono 16 kHz `f32` PCM samples from any audio/video file via FFmpeg `pcm_s16le` WAV pipe.
 pub fn extract_pcm_mono_16k(media_path: &Path) -> Result<Vec<f32>> {
     if !media_path.exists() {
         return Err(MediaError::InvalidInput(format!(
@@ -37,7 +77,18 @@ pub fn extract_pcm_mono_16k(media_path: &Path) -> Result<Vec<f32>> {
     let output = ffmpeg_command_std()
         .args(["-v", "error", "-i"])
         .arg(media_path)
-        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
+        .args([
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            "pipe:1",
+        ])
         .output()
         .map_err(|e| MediaError::CommandFailed {
             program: "ffmpeg".into(),
@@ -51,7 +102,7 @@ pub fn extract_pcm_mono_16k(media_path: &Path) -> Result<Vec<f32>> {
         });
     }
 
-    Ok(decode_f32le_pcm(&output.stdout))
+    decode_wav_s16le_pcm(&output.stdout)
 }
 
 /// Extracts a bounded `[start_sec, start_sec + duration_sec]` mono 16 kHz PCM window using a
@@ -99,8 +150,10 @@ pub fn extract_pcm_window_mono_16k(
         "1",
         "-ar",
         "16000",
+        "-c:a",
+        "pcm_s16le",
         "-f",
-        "f32le",
+        "wav",
         "pipe:1",
     ]);
 
@@ -116,7 +169,7 @@ pub fn extract_pcm_window_mono_16k(
         });
     }
 
-    Ok((req_start, decode_f32le_pcm(&output.stdout)))
+    Ok((req_start, decode_wav_s16le_pcm(&output.stdout)?))
 }
 
 fn rms_envelope(pcm: &[f32], frame_samples: usize) -> Vec<f64> {
@@ -669,5 +722,44 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn decode_wav_s16le_pcm_handles_streaming_unknown_size_and_extra_chunks() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&u32::MAX.to_le_bytes()); // streaming unknown RIFF size
+        buf.extend_from_slice(b"WAVE");
+
+        // Standard 16-byte fmt chunk
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&16_000u32.to_le_bytes());
+        buf.extend_from_slice(&(16_000u32 * 2).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+
+        // Odd-sized LIST metadata chunk (requires 1-byte pad alignment)
+        buf.extend_from_slice(b"LIST");
+        buf.extend_from_slice(&5u32.to_le_bytes());
+        buf.extend_from_slice(b"INFO!");
+        buf.push(0u8);
+
+        // Streamed data chunk with 0xFFFFFFFF size sentinel
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        for s in [0i16, 16384i16, -16384i16, 32767i16, -32768i16] {
+            buf.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let decoded = decode_wav_s16le_pcm(&buf).expect("decode streaming wav");
+        assert_eq!(decoded.len(), 5);
+        assert!((decoded[0] - 0.0).abs() < 1e-6);
+        assert!((decoded[1] - 0.5).abs() < 1e-6);
+        assert!((decoded[2] + 0.5).abs() < 1e-6);
+        assert!((decoded[3] - (32767.0 / 32768.0)).abs() < 1e-6);
+        assert!((decoded[4] + 1.0).abs() < 1e-6);
     }
 }

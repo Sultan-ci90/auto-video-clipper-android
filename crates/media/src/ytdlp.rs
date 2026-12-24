@@ -1088,6 +1088,41 @@ fn convert_to_opus_16k_ogg(input_path: &Path, output_ogg: &Path) -> Result<()> {
     Ok(())
 }
 
+fn write_silent_wav_mono_16k(path: &Path, duration_sec: f64) -> Result<()> {
+    use std::io::Write;
+
+    let sample_rate: u32 = 16_000;
+    let total_samples = ((duration_sec.max(0.1) * sample_rate as f64).round() as u64).max(1);
+    let data_bytes_u64 = total_samples.saturating_mul(2);
+    let data_bytes = data_bytes_u64.min(u32::MAX as u64 - 36) as u32;
+    let riff_size = data_bytes.saturating_add(36);
+
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(b"RIFF")?;
+    file.write_all(&riff_size.to_le_bytes())?;
+    file.write_all(b"WAVE")?;
+    file.write_all(b"fmt ")?;
+    file.write_all(&16u32.to_le_bytes())?;
+    file.write_all(&1u16.to_le_bytes())?; // PCM
+    file.write_all(&1u16.to_le_bytes())?; // mono
+    file.write_all(&sample_rate.to_le_bytes())?;
+    file.write_all(&(sample_rate * 2).to_le_bytes())?;
+    file.write_all(&2u16.to_le_bytes())?;
+    file.write_all(&16u16.to_le_bytes())?;
+    file.write_all(b"data")?;
+    file.write_all(&data_bytes.to_le_bytes())?;
+
+    let zeros = vec![0u8; 32 * 1024];
+    let mut remaining = data_bytes as usize;
+    while remaining > 0 {
+        let chunk = remaining.min(zeros.len());
+        file.write_all(&zeros[..chunk])?;
+        remaining -= chunk;
+    }
+    file.flush()?;
+    Ok(())
+}
+
 /// Extracts mono 16 kHz Opus `.ogg` audio from `media_path`, or synthesizes a silent `.ogg`
 /// of matching duration when `media_path` has no audio stream.
 pub fn extract_or_synthesize_audio_ogg(
@@ -1110,25 +1145,29 @@ pub fn extract_or_synthesize_audio_ogg(
         })
         .unwrap_or(1.0)
         .max(0.1);
-    let dur_str = format!("{dur:.3}");
+
+    let tmp_wav = output_ogg.with_extension("silent.wav");
+    let write_res = write_silent_wav_mono_16k(&tmp_wav, dur);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_wav);
+        return Err(err);
+    }
 
     let args = vec![
         "-y".to_string(),
         "-v".to_string(),
         "error".to_string(),
-        "-f".to_string(),
-        "lavfi".to_string(),
         "-i".to_string(),
-        "anullsrc=r=16000:cl=mono".to_string(),
-        "-t".to_string(),
-        dur_str,
+        tmp_wav.to_string_lossy().into_owned(),
         "-c:a".to_string(),
         "libopus".to_string(),
         "-b:a".to_string(),
         "32k".to_string(),
         output_ogg.to_string_lossy().into_owned(),
     ];
-    run_command_checked("ffmpeg", &args)?;
+    let encode_res = run_command_checked("ffmpeg", &args);
+    let _ = std::fs::remove_file(&tmp_wav);
+    encode_res?;
     Ok(())
 }
 

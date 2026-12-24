@@ -118,6 +118,9 @@ fn probe_libass_filter() -> bool {
 
 fn probe_hardware_encoder() -> (EncoderBackend, Vec<String>) {
     let mut warnings = Vec::new();
+    if is_android_runtime() {
+        return (EncoderBackend::Libx264, warnings);
+    }
 
     if command_succeeds(
         "ffmpeg",

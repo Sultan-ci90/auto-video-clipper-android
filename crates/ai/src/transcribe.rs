@@ -465,6 +465,67 @@ fn collect_sorted_chunks(dir: &Path) -> Result<Vec<PathBuf>, AiError> {
     Ok(paths)
 }
 
+async fn slice_ogg_chunks(
+    ffmpeg: &Path,
+    audio_ogg_path: &Path,
+    tmp_dir: &Path,
+    total_dur: f64,
+    seg_sec: u64,
+    reencode: bool,
+) -> Result<Vec<PathBuf>, AiError> {
+    let input_str = audio_ogg_path.to_string_lossy().into_owned();
+    let step = seg_sec.max(1) as f64;
+    let mut offset = 0.0_f64;
+    let mut idx = 0usize;
+    let mut chunks = Vec::new();
+
+    while offset < total_dur - 0.05 && idx < 500 {
+        let out_path = tmp_dir.join(format!("chunk_{idx:03}.ogg"));
+        let out_str = out_path.to_string_lossy().into_owned();
+        let mut args = vec![
+            "-y".into(),
+            "-v".into(),
+            "error".into(),
+            "-ss".into(),
+            format!("{offset:.3}"),
+            "-t".into(),
+            seg_sec.max(1).to_string(),
+            "-i".into(),
+            input_str.clone(),
+            "-vn".into(),
+        ];
+        if reencode {
+            args.extend([
+                "-ac".into(),
+                "1".into(),
+                "-ar".into(),
+                "16000".into(),
+                "-c:a".into(),
+                "libopus".into(),
+                "-b:a".into(),
+                "32k".into(),
+            ]);
+        } else {
+            args.extend(["-c:a".into(), "copy".into()]);
+        }
+        args.push(out_str);
+
+        run_command_checked(ffmpeg, &args).await?;
+        let has_data = std::fs::metadata(&out_path)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false);
+        if !has_data {
+            let _ = std::fs::remove_file(&out_path);
+            break;
+        }
+        chunks.push(out_path);
+        offset += step;
+        idx += 1;
+    }
+
+    Ok(chunks)
+}
+
 async fn split_audio_into_ogg_chunks(
     audio_ogg_path: &Path,
     tmp_dir: &Path,
@@ -475,34 +536,10 @@ async fn split_audio_into_ogg_chunks(
     let bytes_per_sec = (file_size as f64 / total_dur.max(0.1)).max(1.0);
     let target_bytes = (max_bytes as f64 * 0.80).max(1024.0);
     let copy_seg_sec = (target_bytes / bytes_per_sec).floor().clamp(1.0, 3600.0) as u64;
-    let pattern = tmp_dir.join("chunk_%03d.ogg");
-    let pattern_str = pattern.to_string_lossy().into_owned();
-    let input_str = audio_ogg_path.to_string_lossy().into_owned();
-
-    let copy_args = vec![
-        "-y".into(),
-        "-v".into(),
-        "error".into(),
-        "-i".into(),
-        input_str.clone(),
-        "-vn".into(),
-        "-f".into(),
-        "segment".into(),
-        "-segment_time".into(),
-        copy_seg_sec.to_string(),
-        "-reset_timestamps".into(),
-        "1".into(),
-        "-c".into(),
-        "copy".into(),
-        pattern_str.clone(),
-    ];
 
     let ffmpeg = clipper_core::runtime::ffmpeg_bin();
-    let copy_ok = run_command_checked(&ffmpeg, &copy_args)
-        .await
-        .is_ok();
-    if copy_ok {
-        let chunks = collect_sorted_chunks(tmp_dir)?;
+    let copy_res = slice_ogg_chunks(&ffmpeg, audio_ogg_path, tmp_dir, total_dur, copy_seg_sec, false).await;
+    if let Ok(chunks) = copy_res {
         if !chunks.is_empty()
             && chunks
                 .iter()
@@ -519,31 +556,7 @@ async fn split_audio_into_ogg_chunks(
     let opus_seg_sec = ((max_bytes as f64 * 0.75) / 4_500.0)
         .floor()
         .clamp(1.0, 3600.0) as u64;
-    let reencode_args = vec![
-        "-y".into(),
-        "-v".into(),
-        "error".into(),
-        "-i".into(),
-        input_str,
-        "-vn".into(),
-        "-ac".into(),
-        "1".into(),
-        "-ar".into(),
-        "16000".into(),
-        "-c:a".into(),
-        "libopus".into(),
-        "-b:a".into(),
-        "32k".into(),
-        "-f".into(),
-        "segment".into(),
-        "-segment_time".into(),
-        opus_seg_sec.to_string(),
-        "-reset_timestamps".into(),
-        "1".into(),
-        pattern_str,
-    ];
-    run_command_checked(&ffmpeg, &reencode_args).await?;
-    let chunks = collect_sorted_chunks(tmp_dir)?;
+    let chunks = slice_ogg_chunks(&ffmpeg, audio_ogg_path, tmp_dir, total_dur, opus_seg_sec, true).await?;
     if chunks.is_empty() {
         return Err(AiError::Process("ffmpeg produced zero audio chunks".into()));
     }
