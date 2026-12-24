@@ -2,6 +2,7 @@ package com.autoclipper.android
 
 import android.content.Context
 import android.content.res.AssetManager
+import android.system.Os
 import android.util.Log
 import com.yausername.youtubedl_common.utils.ZipUtils
 import java.io.File
@@ -55,22 +56,30 @@ object AssetExtractor {
         val ffmpegDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg")
         val ffmpegZip = File(nativeLibDir, "libffmpeg.zip.so")
 
+        val ffmpegUsrLib = File(ffmpegDir, "usr/lib")
+        val extractedMarker = File(ffmpegDir, ".extracted")
+
         if (ffmpegZip.isFile) {
             val zipSize = ffmpegZip.length().toString()
             val prevSize = prefs.getString(KEY_FFMPEG_ZIP_SIZE, null)
-            val libDir = File(ffmpegDir, "usr/lib")
-            if (prevSize != zipSize || !libDir.isDirectory) {
+            if (prevSize != zipSize || !extractedMarker.isFile) {
                 Log.i(TAG, "Extracting libffmpeg.zip.so ($zipSize bytes) with symlinks")
                 ffmpegDir.deleteRecursively()
                 ffmpegDir.mkdirs()
                 ZipUtils.unzip(ffmpegZip, ffmpegDir)
+                extractedMarker.writeText(zipSize)
                 prefs.edit().putString(KEY_FFMPEG_ZIP_SIZE, zipSize).apply()
             }
         } else {
             Log.w(TAG, "libffmpeg.zip.so not found in ${nativeLibDir.absolutePath}")
         }
 
-        val ffmpegUsrLib = File(ffmpegDir, "usr/lib")
+        // ytdlnis_packages.ffmpeg places all lib*_ffmpeg.so in nativeLibraryDir rather than
+        // inside libffmpeg.zip.so, while youtubedl-android sets LD_LIBRARY_PATH to
+        // packages/ffmpeg/usr/lib without nativeLibraryDir. Always sync symlinks here so
+        // both Rust and yt-dlp resolve libavfilter_ffmpeg.so / libass_ffmpeg.so / etc.
+        syncFfmpegLibSymlinks(nativeLibDir, ffmpegUsrLib)
+
         val ffmpegFonts = File(ffmpegDir, "usr/etc/fonts")
         val ffmpegCert = File(ffmpegDir, "usr/etc/tls/cert.pem")
         val pythonCert = File(
@@ -97,6 +106,47 @@ object AssetExtractor {
             sslCertFile = sslCertFile,
             ortLibPath = File(nativeLibDir, "libonnxruntime.so").absolutePath,
         )
+    }
+
+    private fun syncFfmpegLibSymlinks(nativeLibDir: File, ffmpegUsrLib: File) {
+        ffmpegUsrLib.mkdirs()
+        val nativeLibs = nativeLibDir.listFiles { file ->
+            file.isFile && file.name.startsWith("lib") && file.name.endsWith("_ffmpeg.so")
+        } ?: emptyArray()
+        val expectedByName = nativeLibs.associateBy { it.name }
+
+        // Remove stale *_ffmpeg.so links/files (APK updates change /data/app/~~RANDOM== path)
+        ffmpegUsrLib.listFiles()?.forEach { entry ->
+            if (!entry.name.endsWith("_ffmpeg.so")) return@forEach
+            val expected = expectedByName[entry.name]
+            if (expected == null) {
+                entry.delete()
+                return@forEach
+            }
+            val currentTarget = try {
+                Os.readlink(entry.absolutePath)
+            } catch (_: Exception) {
+                null
+            }
+            if (currentTarget != expected.absolutePath) {
+                entry.delete()
+            }
+        }
+
+        for (src in nativeLibs) {
+            val dst = File(ffmpegUsrLib, src.name)
+            if (dst.exists()) continue
+            try {
+                Os.symlink(src.absolutePath, dst.absolutePath)
+            } catch (e: Exception) {
+                Log.w(TAG, "Symlink failed for ${src.name}, falling back to copy: ${e.message}")
+                try {
+                    src.copyTo(dst, overwrite = true)
+                } catch (copyErr: Exception) {
+                    Log.e(TAG, "Copy failed for ${src.name}: ${copyErr.message}")
+                }
+            }
+        }
     }
 
     private fun copyAssetTree(assets: AssetManager, assetPath: String, dest: File) {

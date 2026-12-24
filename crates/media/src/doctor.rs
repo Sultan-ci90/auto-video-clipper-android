@@ -79,15 +79,29 @@ pub(crate) fn resolve_ort_dll_path(base_dir: &Path) -> std::result::Result<PathB
     }
 }
 
-fn command_succeeds(program: &str, args: &[&str]) -> bool {
+fn command_check(program: &str, args: &[&str]) -> std::result::Result<(), String> {
     let mut cmd = match program {
         "ffmpeg" => ffmpeg_command_std(),
         "ffprobe" => ffprobe_command_std(),
         other => std::process::Command::new(other),
     };
-    cmd.args(args)
-        .output()
-        .is_ok_and(|out| out.status.success())
+    match cmd.args(args).output() {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let first_err = String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("exit code {:?}", out.status.code()));
+            Err(first_err)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn command_succeeds(program: &str, args: &[&str]) -> bool {
+    command_check(program, args).is_ok()
 }
 
 fn probe_libass_filter() -> bool {
@@ -166,10 +180,13 @@ fn probe_hardware_encoder() -> (EncoderBackend, Vec<String>) {
 pub fn run_system_doctor(models_dir: &Path) -> DoctorReport {
     let mut warnings = Vec::new();
 
-    let ffmpeg_ok = command_succeeds("ffmpeg", &["-version"]);
-    if !ffmpeg_ok {
-        warnings.push("ffmpeg binary not found or failed `-version` check".to_string());
-    }
+    let ffmpeg_ok = match command_check("ffmpeg", &["-version"]) {
+        Ok(()) => true,
+        Err(err) => {
+            warnings.push(format!("ffmpeg binary failed `-version` check: {err}"));
+            false
+        }
+    };
 
     let ffprobe_ok = command_succeeds("ffprobe", &["-version"]);
     if !ffprobe_ok {

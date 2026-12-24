@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn env_non_empty(key: &str) -> Option<String> {
@@ -45,14 +45,45 @@ pub fn ytdlp_bridge_config() -> Option<(String, String)> {
     Some((url, token))
 }
 
-/// Builds a `std::process::Command` for FFmpeg/FFprobe with optional Android Termux-style
-/// `LD_LIBRARY_PATH` and `FONTCONFIG_PATH` environment variables injected when present.
-pub fn apply_media_env(cmd: &mut Command) {
+fn push_unique_path(list: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_string());
+    }
+}
+
+/// Builds a deduplicated `LD_LIBRARY_PATH` merging:
+/// 1. `bin_path.parent()` (so `/data/app/.../lib/arm64` is always searchable on Android),
+/// 2. `CLIPPER_FFMPEG_LD_LIBRARY_PATH`,
+/// 3. any existing `LD_LIBRARY_PATH`.
+pub fn resolved_ld_library_path(bin_path: Option<&Path>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(parent) = bin_path.and_then(Path::parent) {
+        let s = parent.to_string_lossy();
+        push_unique_path(&mut parts, &s);
+    }
     if let Some(ld_path) = env_non_empty("CLIPPER_FFMPEG_LD_LIBRARY_PATH") {
-        let merged = match env_non_empty("LD_LIBRARY_PATH") {
-            Some(existing) if !existing.is_empty() => format!("{ld_path}:{existing}"),
-            _ => ld_path,
-        };
+        for segment in ld_path.split(':') {
+            push_unique_path(&mut parts, segment);
+        }
+    }
+    if let Some(existing) = env_non_empty("LD_LIBRARY_PATH") {
+        for segment in existing.split(':') {
+            push_unique_path(&mut parts, segment);
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(":"))
+    }
+}
+
+fn apply_media_env_for_bin(cmd: &mut Command, bin_path: Option<&Path>) {
+    if let Some(merged) = resolved_ld_library_path(bin_path) {
         cmd.env("LD_LIBRARY_PATH", merged);
     }
     if let Some(fc_path) = env_non_empty("CLIPPER_FONTCONFIG_PATH") {
@@ -63,28 +94,34 @@ pub fn apply_media_env(cmd: &mut Command) {
     }
 }
 
-/// Builds a `tokio::process::Command` variant with the same Android media environment variables.
+/// Builds a `std::process::Command` for FFmpeg/FFprobe with optional Android Termux-style
+/// `LD_LIBRARY_PATH` and `FONTCONFIG_PATH` environment variables injected when present.
+pub fn apply_media_env(cmd: &mut Command) {
+    let ff = ffmpeg_bin();
+    apply_media_env_for_bin(cmd, Some(&ff));
+}
+
+/// Builds a `std::process::Command` for `ffmpeg` with Android media environment variables.
 pub fn ffmpeg_command_std() -> Command {
-    let mut cmd = Command::new(ffmpeg_bin());
-    apply_media_env(&mut cmd);
+    let bin = ffmpeg_bin();
+    let mut cmd = Command::new(&bin);
+    apply_media_env_for_bin(&mut cmd, Some(&bin));
     cmd
 }
 
 /// Builds a `std::process::Command` for `ffprobe` with Android media environment variables.
 pub fn ffprobe_command_std() -> Command {
-    let mut cmd = Command::new(ffprobe_bin());
-    apply_media_env(&mut cmd);
+    let bin = ffprobe_bin();
+    let mut cmd = Command::new(&bin);
+    apply_media_env_for_bin(&mut cmd, Some(&bin));
     cmd
 }
 
 /// Returns optional `(env_key, value)` pairs for async command launchers (`tokio::process::Command`).
 pub fn media_env_overrides() -> Vec<(&'static str, String)> {
     let mut vars = Vec::new();
-    if let Some(ld_path) = env_non_empty("CLIPPER_FFMPEG_LD_LIBRARY_PATH") {
-        let merged = match env_non_empty("LD_LIBRARY_PATH") {
-            Some(existing) if !existing.is_empty() => format!("{ld_path}:{existing}"),
-            _ => ld_path,
-        };
+    let ff = ffmpeg_bin();
+    if let Some(merged) = resolved_ld_library_path(Some(&ff)) {
         vars.push(("LD_LIBRARY_PATH", merged));
     }
     if let Some(fc_path) = env_non_empty("CLIPPER_FONTCONFIG_PATH") {
@@ -173,6 +210,47 @@ mod tests {
         match prev_tok {
             Some(v) => std::env::set_var("CLIPPER_YTDLP_BRIDGE_TOKEN", v),
             None => std::env::remove_var("CLIPPER_YTDLP_BRIDGE_TOKEN"),
+        }
+    }
+
+    #[test]
+    fn resolved_ld_library_path_includes_bin_parent_and_deduplicates() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev_ff_ld = std::env::var_os("CLIPPER_FFMPEG_LD_LIBRARY_PATH");
+        let prev_ld = std::env::var_os("LD_LIBRARY_PATH");
+
+        std::env::remove_var("CLIPPER_FFMPEG_LD_LIBRARY_PATH");
+        std::env::remove_var("LD_LIBRARY_PATH");
+
+        let bin = Path::new("/data/app/test/lib/arm64/libffmpeg.so");
+        assert_eq!(
+            resolved_ld_library_path(Some(bin)),
+            Some("/data/app/test/lib/arm64".to_string())
+        );
+
+        std::env::set_var(
+            "CLIPPER_FFMPEG_LD_LIBRARY_PATH",
+            "/data/app/test/lib/arm64:/data/user/0/app/no_backup/ffmpeg/usr/lib",
+        );
+        std::env::set_var(
+            "LD_LIBRARY_PATH",
+            "/data/user/0/app/no_backup/ffmpeg/usr/lib:/system/lib64",
+        );
+        assert_eq!(
+            resolved_ld_library_path(Some(bin)),
+            Some(
+                "/data/app/test/lib/arm64:/data/user/0/app/no_backup/ffmpeg/usr/lib:/system/lib64"
+                    .to_string()
+            )
+        );
+
+        match prev_ff_ld {
+            Some(v) => std::env::set_var("CLIPPER_FFMPEG_LD_LIBRARY_PATH", v),
+            None => std::env::remove_var("CLIPPER_FFMPEG_LD_LIBRARY_PATH"),
+        }
+        match prev_ld {
+            Some(v) => std::env::set_var("LD_LIBRARY_PATH", v),
+            None => std::env::remove_var("LD_LIBRARY_PATH"),
         }
     }
 }
